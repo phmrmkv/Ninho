@@ -215,7 +215,8 @@ pub fn save(dir: &Path, p: &Project) -> Result<(), String> {
             Ok(Value::Object(m)) => m,
             _ => return Err(format!("{FILE} is not valid JSON: fix or delete it first")),
         },
-        Err(_) => serde_json::Map::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(format!("cannot read {FILE}: {e}")),
     };
     std::fs::write(&path, render(p, &extra)).map_err(|e| format!("cannot write {FILE}: {e}"))
 }
@@ -418,18 +419,33 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.starts_with("{\n  \"php\": \"8.3\",\n  \"node\": \"22\",\n  \"servers\": [\"mysql\",\"redis\"],\n  \"port\": 8100,\n  \"database\": \"shop\"\n}"), "{text}");
         assert_eq!(load(&dir).unwrap().unwrap(), p);
-        // Saving again keeps what Ninho does not know.
+        // Saving again keeps what Ninho does not know (including after a UTF-8 BOM).
         std::fs::write(dir.join(FILE), r#"{"php":"8.1","team":{"owner":"ana"},"database":"old"}"#).unwrap();
         save(&dir, &Project { php: Some("8.4".into()), ..Default::default() }).unwrap();
         let again = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(again.contains("\"php\": \"8.4\"") && again.contains("\"team\": {\"owner\":\"ana\"}") && !again.contains("old"), "{again}");
         assert_eq!(load(&dir).unwrap().unwrap().php.as_deref(), Some("8.4"));
+        std::fs::write(dir.join(FILE), "\u{feff}{\"php\":\"8.1\",\"extra\":true}").unwrap();
+        save(&dir, &Project { php: Some("8.3".into()), ..Default::default() }).unwrap();
+        let with_bom = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(with_bom.contains("\"php\": \"8.3\"") && with_bom.contains("\"extra\": true"), "{with_bom}");
         // A file that is not JSON is never overwritten, and is reported, not a crash.
         std::fs::write(dir.join(FILE), "{ broken").unwrap();
         assert!(save(&dir, &p).is_err());
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "{ broken");
         assert!(load(&dir).unwrap().is_err());
         assert_eq!(node_of(&dir), None);
+        // An unreadable file (UTF-16LE or truncated UTF-8) is never overwritten, and reports the read failure.
+        let utf16le: &[u8] = &[255, 254, 123, 0, 125, 0];
+        std::fs::write(dir.join(FILE), utf16le).unwrap();
+        let err = save(&dir, &p).unwrap_err();
+        assert!(err.starts_with("cannot read ninho.project.json:"), "{err}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap().as_slice(), utf16le);
+        let cut_utf8: &[u8] = &[123, 226, 130];
+        std::fs::write(dir.join(FILE), cut_utf8).unwrap();
+        let err_cut = save(&dir, &p).unwrap_err();
+        assert!(err_cut.starts_with("cannot read ninho.project.json:"), "{err_cut}");
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap().as_slice(), cut_utf8);
         std::fs::remove_file(dir.join(FILE)).unwrap();
         assert!(load(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
