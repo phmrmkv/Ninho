@@ -219,6 +219,39 @@ fn ver_key(name: &str) -> Vec<u64> {
 
 /// `datadir` of the [mysqld] section of a my.ini (last one wins; relative paths are from `base`).
 fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
+    fn strip_value(raw: &str) -> &str {
+        let mut quote = None;
+        let mut started = false;
+        // A comment can also start at an empty value or immediately after a closing quote.
+        let mut comment_ok = true;
+        let mut end = raw.len();
+        for (i, c) in raw.char_indices() {
+            if let Some(q) = quote {
+                comment_ok = c == q;
+                if comment_ok {
+                    quote = None;
+                }
+            } else if c == '#' && comment_ok {
+                end = i;
+                break;
+            } else if !started && (c == '"' || c == '\'') {
+                quote = Some(c);
+                started = true;
+                comment_ok = false;
+            } else {
+                if c != ' ' && c != '\t' {
+                    started = true;
+                }
+                comment_ok = c == ' ' || c == '\t';
+            }
+        }
+        let v = raw[..end].trim();
+        v.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(v)
+    }
+
     let mut in_mysqld = false;
     let mut found = None;
     for line in ini.lines() {
@@ -228,8 +261,7 @@ fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
         } else if in_mysqld && !l.starts_with('#') && !l.starts_with(';') {
             if let Some((k, v)) = l.split_once('=') {
                 if k.trim().eq_ignore_ascii_case("datadir") {
-                    // Drop a trailing comment, then the quotes.
-                    let v = v.split(" #").next().unwrap_or(v).trim().trim_matches('"').trim_matches('\'');
+                    let v = strip_value(v);
                     if !v.is_empty() {
                         let p = PathBuf::from(v.replace('/', "\\"));
                         found = Some(if p.is_absolute() { p } else { base.join(p) });
@@ -790,6 +822,36 @@ mod tests {
         assert_eq!(parse_datadir("[mysqld]\ndatadir=data # here\n", base), Some(base.join("data")));
         assert_eq!(parse_datadir("[mysqld]\n;datadir=x\n[client]\ndatadir=y\n", base), None);
         assert_eq!(parse_datadir("", base), None);
+        assert_eq!(parse_datadir("[mysqld]\ndatadir=\"dados #1\" # ativo\n", base), Some(base.join("dados #1")));
+        assert_eq!(
+            parse_datadir("[mysqld]\ndatadir = 'c:/wamp64/meus dados #2'\t# ativo\n", base),
+            Some(PathBuf::from(r"c:\wamp64\meus dados #2")),
+        );
+        assert_eq!(parse_datadir("[mysqld]\ndatadir=\"pasta 'alfa #1'\"\n", base), Some(base.join("pasta 'alfa #1'")));
+        assert_eq!(
+            parse_datadir("[mysqld]\ndatadir='pasta \"beta #2\"' # fim\n", base),
+            Some(base.join("pasta \"beta #2\"")),
+        );
+        assert_eq!(
+            parse_datadir("[mysqld]\ndatadir=\"\\\\srv\\produção=v2 #1\\dados\\\" # rede\n", base),
+            Some(PathBuf::from(r"\\srv\produção=v2 #1\dados\")),
+        );
+        assert_eq!(parse_datadir("[mysqld]\ndatadir=dados#1\t# comentario\n", base), Some(base.join("dados#1")));
+        assert_eq!(
+            parse_datadir(
+                "[mysqld]\ndatadir=\"dados #1\"\ndatadir=\"dados #2\" # novo\ndatadir= # sem valor\ndatadir=\t# tab\ndatadir=\"\" # vazio\n",
+                base,
+            ),
+            Some(base.join("dados #2")),
+        );
+        assert_eq!(
+            parse_datadir("[mysqld]\ndatadir= # sem valor\ndatadir=\t# tab\n[outro]\ndatadir=\"dados #3\"\n", base),
+            None,
+        );
+        assert_eq!(
+            parse_datadir("[mysqld]\ndatadir='área #1'#comentário\ndatadir=#sem valor", base),
+            Some(base.join("área #1")),
+        );
     }
 
     #[test]
