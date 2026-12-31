@@ -50,8 +50,9 @@ Tools: **LAR** Laragon · **FLY** FlyEnv · **DOC** Docker Desktop · **DDEV** D
 - ⬜ Own DNS for `*.test` (HERD, FLY)
 - ✅ Hosts file kept up to date, and editable from the menu (DDEV, XAMPP, WAMP)
 - ✅ Port conflict detection naming the program, with a free port in one click (DDEV, HERD)
-- ✅ Every listening port of the PC in one view, stop a program safely — *Ninho only*
+- ✅ Every listening port of the PC in one view (including running Docker containers with *Stop container*), stop a program safely — *Ninho only*
 - ✅ Configurable port per service (FLY, HERD, DDEV, XAMPP)
+- ✅ Start page on `http://localhost` listing sites, running servers, Mailpit, Adminer and phpinfo (MAMP)
 
 ## HTTPS
 - ✅ HTTPS for the .test sites in one click (Config of Apache) (LAR, FLY, HERD, DDEV)
@@ -68,6 +69,7 @@ Tools: **LAR** Laragon · **FLY** FlyEnv · **DOC** Docker Desktop · **DDEV** D
 - ✅ Create the database when creating a project (LAR, HERD)
 - ✅ Import a `.sql` file · ✅ export (backup) — Databases window (DDEV)
 - ✅ Database snapshots: backup and restore in one click (DDEV)
+- ✅ Change MySQL / MariaDB root password from Config (optionally remembered encrypted via Windows DPAPI)
 - ⬜ Automatic MySQL backups (LAR)
 - ⬜ Switch a Laravel app's database/cache/queue by editing `.env` (HERD Pro)
 
@@ -93,7 +95,7 @@ Tools: **LAR** Laragon · **FLY** FlyEnv · **DOC** Docker Desktop · **DDEV** D
 - ✅ WordPress, Laravel, Symfony, Drupal, CodeIgniter, Slim, static HTML, Vite + React / Vue in one click (LAR, MAMP PRO, FLY, DDEV, HERD)
 - ✅ Own project templates in `etc/ninho-templates.json` (LAR)
 - ✅ Project from a ZIP URL or a git repository (LAR)
-- ⬜ Per-project config file `ninho.yml` (HERD, DDEV)
+- ✅ Per-project config file (`ninho.project.json`: PHP/Node version, servers, port, database) (HERD, DDEV)
 - ⬜ Project hooks (DDEV, HERD)
 - ➖ Git-branch workspaces (HERD)
 - ➖ Pull/push from hosting providers (DDEV)
@@ -122,8 +124,8 @@ Tools: **LAR** Laragon · **FLY** FlyEnv · **DOC** Docker Desktop · **DDEV** D
 - ✅ Portable and installable: Install on this PC (Start menu, Installed apps, no admin), uninstall keeps the data
 - ✅ Windows 64-bit and 32-bit builds, built and tested by GitHub Actions
 - ✅ Import from XAMPP, WampServer and Laragon: copies the sites and the databases, the old install is only read
-- ✅ Scoop package: bucket live at phmrmkv/scoop-ninho (`scoop bucket add ninho https://github.com/phmrmkv/scoop-ninho`)
-- 🟡 winget package: manifest for 0.6.2 submitted to microsoft/winget-pkgs (#479913), awaiting review; `winget install` works once it is merged
+- ✅ Scoop package: bucket live at phmrmkv/scoop-ninho on 0.7.0 (`scoop bucket add ninho https://github.com/phmrmkv/scoop-ninho`)
+- 🟡 winget package: manifest for 0.6.2 submitted to microsoft/winget-pkgs (#479913), awaiting review; 0.7.0 manifests (schema 1.28.0 + PrivacyUrl) ready in `packaging/winget`; `winget install` works once merged
 - ⬜ Install a module as a Windows service (XAMPP)
 - 🟡 Linux and macOS: preview builds (servers from the package manager, run as the user on Ninho's own ports; Nginx, HTTPS and Xdebug still Windows-only) (FLY, DOC, DDEV, HERD, MAMP)
 - ➖ Containers (DOC, DDEV)
