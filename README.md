@@ -17,7 +17,14 @@ Download the newest stable Apache, PHP, MySQL, Node.js, Mailpit and Redis with o
 
 </div>
 
-![Ninho control panel: modules table with MySQL running, PHP server and Mailpit](docs/painel.png)
+![Ninho v0.7.0 walkthrough: modules, sites, localhost start page, ports and downloads](docs/demo.gif)
+
+<details>
+<summary>Static screenshot (Ninho v0.7.0 control panel)</summary>
+
+![Ninho control panel: modules table with Apache, MySQL, Caddy and Mailpit running](docs/painel.png)
+
+</details>
 
 ## Why Ninho
 

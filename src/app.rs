@@ -29,6 +29,7 @@ use crate::tray;
 mod chrome;
 mod db_ui;
 mod dialogs_ui;
+mod docker_ui;
 mod downloads_ui;
 mod logs_ui;
 mod modules_tab;
@@ -91,6 +92,8 @@ pub struct NinhoApp {
     confirm_kill: Option<ports::Listener>,
     /// Ports tab: the Docker container the person is about to stop.
     confirm_docker: Option<docker::Container>,
+    /// Ports tab: run and manage services from Docker images.
+    docker_ui: docker_ui::DockerPanelState,
     port_test: String,
     only_local: bool,
     show_updates: bool,
@@ -208,6 +211,7 @@ impl NinhoApp {
             nn_err: None,
             confirm_kill: None,
             confirm_docker: None,
+            docker_ui: docker_ui::DockerPanelState::new(),
             port_test: String::new(),
             only_local: false,
             show_updates: false,
@@ -544,11 +548,11 @@ impl NinhoApp {
         std::thread::spawn(move || shared.refresh());
     }
 
-    /// Open windows (not the welcome one) as small ids, 0..=12.
-    fn open_windows(&self) -> [bool; 14] {
+    /// Open windows (not the welcome one) as small ids, 0..=14.
+    fn open_windows(&self) -> [bool; 15] {
         [
             self.update_win, self.imp_win, self.show_prefs, self.show_project, self.show_db, self.show_new, self.show_updates,
-            self.db.open, self.log_win.open, self.node_win, self.health_win, self.confirm_kill.is_some() || self.confirm_docker.is_some(), self.db.confirm.is_some(), self.pw.open,
+            self.db.open, self.log_win.open, self.node_win, self.health_win, self.confirm_kill.is_some() || self.confirm_docker.is_some(), self.db.confirm.is_some(), self.pw.open, self.docker_ui.has_open_window(),
         ]
     }
 
@@ -570,7 +574,8 @@ impl NinhoApp {
                 self.confirm_docker = None;
             }
             12 => self.db.confirm = None,
-            _ => self.pw.open = false,
+            13 => self.pw.open = false,
+            _ => self.docker_ui.close_top_window(),
         }
     }
 
@@ -731,6 +736,7 @@ impl eframe::App for NinhoApp {
         }
         self.kill_window(&ctx);
         self.docker_window(&ctx);
+        docker_ui::draw_docker_windows(&ctx, &mut self.docker_ui, &self.shared, self.s.language);
         self.keyboard_step(&ctx);
         self.pop_step(&ctx);
         // A server that was just downloaded shows up in Modules right away (it was easy to miss it unticked).

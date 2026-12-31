@@ -156,6 +156,8 @@ impl NinhoApp {
         if !free.is_empty() {
             ui.label(RichText::new(format!("{}: {}", self.t("ninho_free"), free.join(" · "))).size(12.0).color(muted()));
         }
+        ui.add_space(10.0);
+        super::docker_ui::draw_docker_services_section(ui, &mut self.docker_ui, &self.shared, self.s.language);
     }
 
 

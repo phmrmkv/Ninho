@@ -15,7 +15,7 @@ pub fn color(kind: &str) -> Color32 {
         "mysql" => c(0x2f_6f_b5),
         "postgres" => c(0x33_67_91),
         "mariadb" => c(0x8a_5a_3c),
-        "redis" => c(0xc9_3a_32),
+        "redis" => c(0xc93a32),
         "memcached" => c(0x4c_9a_6a),
         "php" => c(0x6f_6a_c8),
         "mailpit" => c(0xe0_8a_2c),

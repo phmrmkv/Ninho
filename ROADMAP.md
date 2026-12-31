@@ -12,7 +12,7 @@ these ideas; no code or assets come from these tools.
 | **Laravel Herd** | One-click sites list, PHP version per site, HTTPS per site, built-in mail | Sites tab with open / folder / PHP version per site; HTTPS for `.test` | ✅ 0.3 |
 | **MAMP** | Simplicity: start page on localhost with phpinfo and links | Start page on `http://localhost` listing sites, phpinfo, Adminer, Mailpit | ✅ sites list in 0.3 · start page on localhost in 0.7 |
 | **DDEV** | Per-project config file, database snapshots, share a site | `ninho.project.json` per site (PHP/Node version, database); database backup and restore in one click | ✅ backup and restore in 0.3 · project file in 0.7 |
-| **Docker Desktop** | Isolation and any service through containers | Show Docker containers and their ports in the Ports tab; run a service from a Docker image when Docker is present | 🟡 containers and their ports in the Ports tab (with *Stop container*) in 0.7 · run a service from an image ⏳ |
+| **Docker Desktop** | Isolation and any service through containers | Show Docker containers and their ports in the Ports tab; run a service from a Docker image when Docker is present | ✅ containers in Ports tab (0.7) · run & manage services from images (main) |
 
 ## Done
 - 0.3: tray icon, Sites tab with PHP version per site, HTTPS for `.test` sites with a local certificate authority, database backup and restore, Xdebug, share a site.
@@ -22,9 +22,8 @@ these ideas; no code or assets come from these tools.
 - 0.7: start page on `http://localhost` (sites, running servers, Mailpit, Adminer, phpinfo), `ninho.project.json` per site, MySQL / MariaDB root password change from the Config menu, MongoDB and Caddy, Docker containers in the Ports tab, tray menu in the chosen language, Linux and macOS preview builds.
 
 ## Next
-- Digital signature of `Ninho.exe`.
+- Digital signature of `Ninho.exe` (workflow updated for SignPath `@v3`, setup guide in `docs/SIGNPATH-SETUP.md`).
 - First release on winget (manifests of 0.6.2 in PR #479913 awaiting Microsoft's review; `packaging/winget/` already prepared for `0.7.0` with schema `1.28.0` and `PrivacyUrl`). Scoop is live on `0.7.0`: `scoop bucket add ninho https://github.com/phmrmkv/scoop-ninho`.
-- Run a service from a Docker image when Docker is present.
 
 ### Linux and macOS
 **Preview since 0.7.0:** everything that differs per system sits behind `src/platform`
@@ -38,13 +37,13 @@ and tests on Ubuntu and macOS. Working there now:
   terminals, `xdg-open` / `open`;
 - tray icon (D-Bus StatusNotifier on Linux, menu bar on macOS), start at login (autostart / LaunchAgent);
 - Install on this PC on Linux (`~/.local/share/ninho` + menu entry), self-update with `Ninho-linux-x64` and
-  `Ninho-macos-arm64` / `Ninho-macos-x64`.
+  `Ninho-macos-arm64` / `Ninho-macos-x64`;
+- local CA trust in the system store (`update-ca-certificates`, `update-ca-trust`, macOS `System.keychain`) and
+  `/etc/hosts` updates via `pkexec` (Linux) / `osascript` (macOS) with clean `sudo` fallback (on `main`).
 
 Still to do:
 - Nginx with its own config (and PHP-FPM) on Linux and macOS;
-- HTTPS for the `.test` sites: the local authority in the system store (`update-ca-certificates`, the macOS keychain)
-  and Apache on 8443;
-- the hosts file through `pkexec` / an authorization prompt instead of showing the `sudo` command;
+- Apache on 8443 for `.test` HTTPS on Linux and macOS;
 - PHP extensions and Xdebug for the system PHP (its `conf.d` folder), MySQL under Ubuntu's AppArmor profile;
 - importing from XAMPP for Linux (`/opt/lampp`) and MAMP;
 - signed and notarized macOS build, `.deb` / `.rpm` / AppImage / Homebrew cask.
