@@ -21,42 +21,81 @@ pub struct Release {
     pub page: String,
 }
 
-/// The file of each release built for this system: Ninho-x64.exe / Ninho-x86.exe (Windows), Ninho-linux-x64,
-/// Ninho-macos-arm64 / Ninho-macos-x64 (single programs, no archive, so the update swaps one file everywhere).
-fn asset_name() -> &'static str {
-    if cfg!(windows) {
-        if cfg!(target_arch = "x86") { "Ninho-x86.exe" } else { "Ninho-x64.exe" }
-    } else if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") { "Ninho-macos-arm64" } else { "Ninho-macos-x64" }
-    } else if cfg!(target_arch = "aarch64") {
+/// The file of each release built for `os`/`arch`: Ninho-x64.exe / Ninho-x86.exe (Windows),
+/// Ninho-linux-x64 / Ninho-linux-arm64, Ninho-macos-arm64 / Ninho-macos-x64 (single programs, no archive).
+pub(crate) fn asset_name_for(os: &str, arch: &str) -> &'static str {
+    if os == "windows" {
+        if arch == "x86" { "Ninho-x86.exe" } else { "Ninho-x64.exe" }
+    } else if os == "macos" {
+        if arch == "aarch64" { "Ninho-macos-arm64" } else { "Ninho-macos-x64" }
+    } else if arch == "aarch64" {
         "Ninho-linux-arm64"
     } else {
         "Ninho-linux-x64"
     }
 }
 
-/// The first bytes of a program for this system: MZ (Windows), ELF (Linux), Mach-O 64-bit (macOS).
-fn looks_like_program(head: &[u8; 4]) -> bool {
-    if cfg!(windows) {
+fn asset_name() -> &'static str {
+    asset_name_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The first bytes of a program for `os`: MZ (Windows), ELF (Linux), Mach-O 64-bit / Universal (macOS).
+pub(crate) fn looks_like_program_for(os: &str, head: &[u8; 4]) -> bool {
+    if os == "windows" {
         &head[..2] == b"MZ"
-    } else if cfg!(target_os = "macos") {
+    } else if os == "macos" {
         head == &[0xcf, 0xfa, 0xed, 0xfe] || head == &[0xca, 0xfe, 0xba, 0xbe]
     } else {
-        head == b"ELF"
+        head == b"\x7fELF"
     }
 }
 
-/// Numbers of "v0.6.0" in order; padded with zeros when compared, so 0.6 == 0.6.0.
-fn ver_key(v: &str) -> Vec<u32> {
-    v.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()
+fn looks_like_program(head: &[u8; 4]) -> bool {
+    looks_like_program_for(std::env::consts::OS, head)
 }
 
-fn is_newer(candidate: &str, current: &str) -> bool {
-    let (mut a, mut b) = (ver_key(candidate), ver_key(current));
+/// Split "v0.7.0-rc.1+build" into (numeric core, optional prerelease); build metadata (+...) is ignored.
+fn split_version(v: &str) -> (Vec<u32>, Option<&str>) {
+    let no_build = v.split_once('+').map_or(v, |(a, _)| a).trim();
+    let no_v = no_build.trim_start_matches(['v', 'V']);
+    let (core, pre) = match no_v.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        Some((c, _)) => (c, None),
+        None => (no_v, None),
+    };
+    let nums = core.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+    (nums, pre)
+}
+
+fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    for (pa, pb) in a.split('.').zip(b.split('.')) {
+        let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => na.cmp(&nb),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => pa.cmp(pb),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.split('.').count().cmp(&b.split('.').count())
+}
+
+pub(crate) fn is_newer(candidate: &str, current: &str) -> bool {
+    let ((mut a, pre_a), (mut b, pre_b)) = (split_version(candidate), split_version(current));
     let n = a.len().max(b.len());
     a.resize(n, 0);
     b.resize(n, 0);
-    a > b
+    match a.cmp(&b) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match (pre_a, pre_b) {
+            (None, Some(_)) => true,
+            (Some(_), None) | (None, None) => false,
+            (Some(pa), Some(pb)) => cmp_prerelease(pa, pb) == std::cmp::Ordering::Greater,
+        },
+    }
 }
 
 /// GET with curl; returns (HTTP status, body). Network failures become readable messages.
@@ -89,7 +128,7 @@ fn status_error(code: u16) -> String {
 }
 
 /// Reads the "latest release" JSON. Ok(None) for drafts and prereleases; Err when `asset` is missing.
-fn parse_release(v: &serde_json::Value, asset: &str) -> Result<Option<Release>, String> {
+pub(crate) fn parse_release(v: &serde_json::Value, asset: &str) -> Result<Option<Release>, String> {
     if v["draft"].as_bool().unwrap_or(false) || v["prerelease"].as_bool().unwrap_or(false) {
         return Ok(None);
     }
@@ -114,7 +153,11 @@ fn parse_release(v: &serde_json::Value, asset: &str) -> Result<Option<Release>, 
 /// A 404 (the repository has no release yet) is "nothing newer": Ok(None), not an error, because for the user
 /// it means the same thing and a red error on every start would be noise.
 pub fn check() -> Result<Option<Release>, String> {
-    let (code, body) = http_get(API, true)?;
+    check_from_url(API, env!("CARGO_PKG_VERSION"), cfg!(windows), asset_name())
+}
+
+pub(crate) fn check_from_url(api_url: &str, current: &str, is_windows: bool, asset: &str) -> Result<Option<Release>, String> {
+    let (code, body) = http_get(api_url, true)?;
     match code {
         200 => {}
         404 => return Ok(None),
@@ -122,22 +165,24 @@ pub fn check() -> Result<Option<Release>, String> {
     }
     let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| format!("Unexpected answer from GitHub: {e}"))?;
     // Linux and macOS (preview): a release without a build for this system is "nothing newer", not an error.
-    if !cfg!(windows) && !v["assets"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(asset_name()))) {
+    if !is_windows && !v["assets"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(asset))) {
         return Ok(None);
     }
-    Ok(parse_release(&v, asset_name())?.filter(|r| is_newer(&r.version, env!("CARGO_PKG_VERSION"))))
+    Ok(parse_release(&v, asset)?.filter(|r| is_newer(&r.version, current)))
 }
 
-/// `<hex>  <name>` lines (sha256sum format; a `*` before the name marks binary mode).
-fn sum_for(sums: &str, name: &str) -> Option<String> {
-    sums.lines().find_map(|l| {
+/// `<hex>  <name>` lines (sha256sum format; a `*` before the name marks binary mode; strips UTF-8 BOM and `./`).
+pub(crate) fn sum_for(sums: &str, name: &str) -> Option<String> {
+    sums.trim_start_matches('\u{feff}').lines().find_map(|l| {
         let (hex, rest) = l.trim().split_once(char::is_whitespace)?;
-        (rest.trim_start().trim_start_matches('*') == name && hex.len() == 64).then(|| hex.to_ascii_lowercase())
+        let file = rest.trim_start().trim_start_matches('*').trim_start_matches("./");
+        let valid_hex = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        (file == name && valid_hex).then(|| hex.to_ascii_lowercase())
     })
 }
 
 /// "<dir>\Ninho.exe" + ".new" -> "<dir>\Ninho.exe.new" (keeps the real name, whatever the user renamed it to).
-fn sibling(exe: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     let mut s = exe.as_os_str().to_os_string();
     s.push(suffix);
     PathBuf::from(s)
@@ -147,7 +192,11 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
 /// `progress` receives the bytes downloaded so far (about every half second).
 pub fn download_and_swap(r: &Release, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Could not find the running exe: {e}"))?;
-    let (new, old) = (sibling(&exe, ".new"), sibling(&exe, ".old"));
+    download_and_swap_at(&exe, r, progress)
+}
+
+pub(crate) fn download_and_swap_at(exe: &Path, r: &Release, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    let (new, old) = (sibling(exe, ".new"), sibling(exe, ".old"));
     let manual = format!("Download it from {} and replace the file by hand.", r.page);
 
     // Fetch the checksum list first: a missing or broken one should stop us before the big download.
@@ -158,8 +207,14 @@ pub fn download_and_swap(r: &Release, progress: &dyn Fn(u64)) -> Result<PathBuf,
         if code != 200 {
             return Err(format!("Could not read SHA256SUMS.txt: {}", status_error(code)));
         }
-        let name = r.exe_url.rsplit('/').next().unwrap_or(asset_name());
-        Some(sum_for(&String::from_utf8_lossy(&body), name).ok_or_else(|| format!("{name} is not listed in SHA256SUMS.txt"))?)
+        let name = r
+            .exe_url
+            .rsplit('/')
+            .next()
+            .and_then(|s| s.split(['?', '#']).next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(asset_name());
+        sum_for(&String::from_utf8_lossy(&body), name).ok_or_else(|| format!("{name} is not listed in SHA256SUMS.txt"))?
     };
 
     // A folder we cannot write to (Program Files) fails here, before any download.
@@ -168,29 +223,33 @@ pub fn download_and_swap(r: &Release, progress: &dyn Fn(u64)) -> Result<PathBuf,
         let dir = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
         return Err(format!("Ninho cannot write to its own folder ({dir}): {e}. {manual}"));
     }
-    if let Err(e) = fetch_and_verify(r, &new, expected.as_deref(), progress) {
+    if let Err(e) = fetch_and_verify(r, &new, &expected, progress) {
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
 
-    // A leftover .old from an earlier update may still be locked if that copy is running; then we cannot swap.
-    if old.exists() && std::fs::remove_file(&old).is_err() {
-        let _ = std::fs::remove_file(&new);
-        return Err("An older Ninho is still running from a previous update; close it and try again.".into());
-    }
-    if let Err(e) = std::fs::rename(&exe, &old) {
-        let _ = std::fs::remove_file(&new);
-        return Err(format!("Could not move the running exe aside: {e}. {manual}"));
-    }
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe); // put the working copy back
-        let _ = std::fs::remove_file(&new);
-        return Err(format!("Could not put the new exe in place: {e}. {manual}"));
-    }
-    Ok(exe)
+    swap_exe(exe, &new, &old, &manual)
 }
 
-fn fetch_and_verify(r: &Release, to: &Path, expected: Option<&str>, progress: &dyn Fn(u64)) -> Result<(), String> {
+pub(crate) fn swap_exe(exe: &Path, new: &Path, old: &Path, manual: &str) -> Result<PathBuf, String> {
+    // A leftover .old from an earlier update may still be locked if that copy is running; then we cannot swap.
+    if old.exists() && std::fs::remove_file(old).is_err() {
+        let _ = std::fs::remove_file(new);
+        return Err("An older Ninho is still running from a previous update; close it and try again.".into());
+    }
+    if let Err(e) = std::fs::rename(exe, old) {
+        let _ = std::fs::remove_file(new);
+        return Err(format!("Could not move the running exe aside: {e}. {manual}"));
+    }
+    if let Err(e) = std::fs::rename(new, exe) {
+        let _ = std::fs::rename(old, exe); // put the working copy back
+        let _ = std::fs::remove_file(new);
+        return Err(format!("Could not put the new exe in place: {e}. {manual}"));
+    }
+    Ok(exe.to_path_buf())
+}
+
+fn fetch_and_verify(r: &Release, to: &Path, expected: &str, progress: &dyn Fn(u64)) -> Result<(), String> {
     let mut c = Command::new(crate::platform::curl());
     c.args(["-L", "-f", "-s", "-S", "--retry", "2", "-A", AGENT]).arg("-o").arg(to).arg(&r.exe_url);
     hide_window(&mut c);
@@ -208,6 +267,11 @@ fn fetch_and_verify(r: &Release, to: &Path, expected: Option<&str>, progress: &d
     }
     let size = std::fs::metadata(to).map(|m| m.len()).unwrap_or(0);
     progress(size);
+    verify_downloaded_file(to, expected)
+}
+
+pub(crate) fn verify_downloaded_file(to: &Path, expected: &str) -> Result<(), String> {
+    let size = std::fs::metadata(to).map(|m| m.len()).unwrap_or(0);
     if size < 1_048_576 {
         return Err("The downloaded file is too small to be Ninho; the download was discarded.".into());
     }
@@ -221,9 +285,7 @@ fn fetch_and_verify(r: &Release, to: &Path, expected: Option<&str>, progress: &d
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
-    if let Some(want) = expected
-        && sha256_file(to)? != want
-    {
+    if sha256_file(to)? != expected {
         return Err("The downloaded file does not match its SHA-256 checksum; it was discarded.".into());
     }
     Ok(())
@@ -264,8 +326,12 @@ pub fn restart(new_exe: &Path, start_again: &[String]) -> Result<(), String> {
 /// (the old copy may still be closing, and the next start tries again).
 pub fn cleanup_old() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(sibling(&exe, ".old"));
+        cleanup_old_at(&exe);
     }
+}
+
+pub(crate) fn cleanup_old_at(exe: &Path) {
+    let _ = std::fs::remove_file(sibling(exe, ".old"));
 }
 
 // ---- SHA-256 (FIPS 180-4), so the update needs no crate and no PowerShell/certutil ----
@@ -362,7 +428,7 @@ fn sha256_hex(data: &[u8]) -> String {
     s.finish()
 }
 
-fn sha256_file(p: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(p: &Path) -> Result<String, String> {
     use std::io::Read;
     let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
     let (mut s, mut chunk) = (Sha256::new(), vec![0u8; 256 * 1024]);
@@ -420,7 +486,7 @@ mod tests {
 
     #[test]
     fn hashes_a_file() {
-        let p = std::env::temp_dir().join("ninho-selfupdate-test.bin");
+        let p = std::env::temp_dir().join(format!("ninho-selfupdate-test-{}.bin", std::process::id()));
         std::fs::write(&p, b"abc").unwrap();
         assert_eq!(sha256_file(&p).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let _ = std::fs::remove_file(&p);
