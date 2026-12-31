@@ -22,7 +22,7 @@ pub fn tar() -> PathBuf {
 
 /// A word for sh: in single quotes, with any single quote closed, escaped and reopened.
 pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    crate::certs::unix_ops::sh_quote(s)
 }
 
 /// A path inside a command line typed in a terminal.
@@ -58,7 +58,7 @@ pub fn open_text(file: &Path) {
 /// A terminal window running `line` in sh. macOS: Terminal.app. Linux: $TERMINAL, then the usual emulators.
 fn spawn_terminal(title: &str, line: &str) -> bool {
     if cfg!(target_os = "macos") {
-        let esc = line.replace('\\', "\\\\").replace('"', "\\\"");
+        let esc = crate::certs::unix_ops::applescript_escape(line);
         let mut c = Command::new("osascript");
         c.args(["-e", &format!("tell application \"Terminal\" to do script \"{esc}\""), "-e", "tell application \"Terminal\" to activate"]);
         return spawn_quiet(c);
@@ -238,14 +238,155 @@ pub fn hosts_path() -> String {
     "/etc/hosts".into()
 }
 
-/// The command that edits the hosts file (it needs the administrator password, which Ninho never asks for).
+/// Opens `/etc/hosts` for editing in a terminal (using `sudoedit` on Linux or `sudo nano` on macOS).
+/// Returns the manual command for the activity log if no terminal emulator can be started.
 pub fn edit_hosts() -> Option<String> {
-    Some(if cfg!(target_os = "macos") { "sudo nano /etc/hosts".into() } else { "sudoedit /etc/hosts".into() })
+    let cmd = if cfg!(target_os = "macos") {
+        "sudo nano /etc/hosts"
+    } else if find_system_bin("sudoedit").is_some() {
+        "sudoedit /etc/hosts"
+    } else {
+        "sudo nano /etc/hosts"
+    };
+    if spawn_terminal("hosts", cmd) {
+        None
+    } else {
+        Some(cmd.into())
+    }
 }
 
-/// Writing /etc/hosts needs root: Ninho does not ask for the password, the activity list shows the command instead.
+/// Finds an admin helper binary on PATH or in standard Unix system folders.
+fn find_system_bin(name: &str) -> Option<PathBuf> {
+    if let Some(p) = find_on_path(name) {
+        return Some(p);
+    }
+    for dir in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Temporary 0600 file deleted automatically when dropped (keeps the caller's `tmp_file` intact
+/// so the manual `sudo` fallback command still works if graphical elevation is cancelled).
+struct StagedFile(PathBuf);
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn stage_hosts_temp_file(src: &Path) -> Result<StagedFile, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let meta = std::fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("temporary hosts file must be a regular file".into());
+    }
+    let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
+    let dir = src
+        .parent()
+        .filter(|d| d.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_dir()))
+        .unwrap_or_else(std::env::temp_dir);
+
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".ninho-hosts-{pid}-{n}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
+                return Ok(StagedFile(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("could not create a unique staged hosts file".into())
+}
+
+/// Installs `tmp_file` into `/etc/hosts` with graphical elevation (`pkexec` + `install -m 644`
+/// on Linux, `osascript` administrator prompt on macOS). Falls back cleanly to `Err(sudo_cmd)`
+/// if no graphical helper is available, the user cancels, or elevation fails.
 pub fn copy_hosts_as_admin(tmp_file: &Path, hosts: &str) -> Result<bool, String> {
-    Err(format!("sudo cp {} {}", sh_quote(&tmp_file.to_string_lossy()), hosts))
+    use crate::certs::unix_ops::{
+        ElevationOutcome, ElevationTool, classify_elevation_output, hosts_sudo_fallback_command,
+        interpret_hosts_elevation, validate_hosts_target, validate_unix_path,
+    };
+
+    let tmp_str = tmp_file.to_string_lossy();
+    let tmp_valid = validate_unix_path(&tmp_str)?;
+    let hosts_valid = validate_hosts_target(hosts)?;
+    let fallback_cmd = hosts_sudo_fallback_command(tmp_valid, hosts_valid)?;
+
+    let Ok(staged) = stage_hosts_temp_file(tmp_file) else {
+        return Err(fallback_cmd);
+    };
+    let staged_str = staged.0.to_string_lossy();
+
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(script) = crate::certs::unix_ops::macos_hosts_applescript(&staged_str, hosts_valid) else {
+            return Err(fallback_cmd);
+        };
+        let Some(osascript) = find_system_bin("osascript") else {
+            return Err(fallback_cmd);
+        };
+        let outcome = match Command::new(osascript)
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) => {
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                classify_elevation_output(ElevationTool::Osascript, o.status.code(), &stderr)
+            }
+            Err(_) => ElevationOutcome::Unavailable,
+        };
+        interpret_hosts_elevation(&outcome, tmp_valid, hosts_valid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(pkexec) = find_system_bin("pkexec") else {
+            return Err(fallback_cmd);
+        };
+        let install_bin = find_system_bin("install")
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "install".into());
+        let Ok(args) = crate::certs::unix_ops::linux_pkexec_hosts_args(&install_bin, &staged_str, hosts_valid) else {
+            return Err(fallback_cmd);
+        };
+        let outcome = match Command::new(pkexec)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) => {
+                let stderr = String::from_utf8_lossy(&o.stderr);
+                classify_elevation_output(ElevationTool::Pkexec, o.status.code(), &stderr)
+            }
+            Err(_) => ElevationOutcome::Unavailable,
+        };
+        interpret_hosts_elevation(&outcome, tmp_valid, hosts_valid)
+    }
 }
 
 /// "-0300" → -180.
@@ -520,5 +661,25 @@ mod tests {
         assert_eq!(locale_code("zh_TW"), Some("zh-TW".into()));
         assert_eq!(locale_code("C.UTF-8"), None);
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn staged_hosts_file_is_private_and_cleaned_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("ninho-unix-stage-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let src = base.join("hosts.ninho.tmp");
+        std::fs::write(&src, "127.0.0.1 localhost\n").unwrap();
+
+        let staged_path = {
+            let staged = stage_hosts_temp_file(&src).expect("stage");
+            let mode = std::fs::metadata(&staged.0).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            assert_eq!(std::fs::read_to_string(&staged.0).unwrap(), "127.0.0.1 localhost\n");
+            staged.0.clone()
+        };
+        assert!(!staged_path.exists(), "staged file should be removed on drop");
+        assert!(src.exists(), "original tmp file should stay for sudo fallback");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
