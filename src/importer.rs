@@ -96,7 +96,11 @@ pub fn find_in(ninho_root: &Path, dir: &Path) -> Option<Found> {
     let has = |f: &str| dir.join(f).exists();
     let order = if has("htdocs") || has(r"mysql\bin") {
         [Kind::Xampp, Kind::Laragon, Kind::Wamp]
-    } else if has("wampmanager.exe") || has("wampmanager.conf") {
+    } else if has("wampmanager.exe") || has("wampmanager.conf") || has("wampmanager.ini") || has(r"www\wampthemes") {
+        [Kind::Wamp, Kind::Laragon, Kind::Xampp]
+    } else if has("laragon.exe") || has(r"etc\apache2") {
+        [Kind::Laragon, Kind::Wamp, Kind::Xampp]
+    } else if has(r"bin\mariadb") {
         [Kind::Wamp, Kind::Laragon, Kind::Xampp]
     } else {
         [Kind::Laragon, Kind::Wamp, Kind::Xampp]
@@ -105,7 +109,7 @@ pub fn find_in(ninho_root: &Path, dir: &Path) -> Option<Found> {
 }
 
 /// `find` over given places (the tests use a fake tree).
-fn scan(ninho_root: &Path, places: &[(Kind, PathBuf)]) -> Vec<Found> {
+pub(crate) fn scan(ninho_root: &Path, places: &[(Kind, PathBuf)]) -> Vec<Found> {
     let own = norm(ninho_root);
     places
         .iter()
@@ -120,7 +124,12 @@ fn inspect(kind: Kind, root: &Path) -> Option<Found> {
         Kind::Xampp => {
             let bin = root.join(r"mysql\bin");
             let ok = has_server_tools(&bin);
-            (ok.then_some(bin), Some(root.join(r"mysql\data")).filter(|d| d.is_dir()))
+            let from_ini = fs::read_to_string(bin.join("my.ini"))
+                .ok()
+                .and_then(|t| parse_datadir(&t, &root.join("mysql")))
+                .filter(|d| d.is_dir());
+            let data = from_ini.or_else(|| Some(root.join(r"mysql\data")).filter(|d| d.is_dir()));
+            (ok.then_some(bin), data)
         }
         Kind::Wamp => wamp_mysql(root),
         Kind::Laragon => laragon_mysql(root),
@@ -135,11 +144,12 @@ fn inspect(kind: Kind, root: &Path) -> Option<Found> {
 
 /// WAMP: the newest of bin\mysql\mysql* and bin\mariadb\mariadb*; data from its my.ini, else its data folder.
 fn wamp_mysql(root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    let mut best: Option<((Vec<u64>, String), PathBuf)> = None;
     for family in [r"bin\mysql", r"bin\mariadb"] {
         for dir in subdirs(&root.join(family)) {
             if has_server_tools(&dir.join("bin")) {
-                let key = ver_key(&file_name(&dir));
+                let name = file_name(&dir);
+                let key = (ver_key(&name), name.to_lowercase());
                 if best.as_ref().is_none_or(|(k, _)| key > *k) {
                     best = Some((key, dir));
                 }
@@ -147,22 +157,48 @@ fn wamp_mysql(root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
         }
     }
     let Some((_, dir)) = best else { return (None, None) };
-    let from_ini = fs::read_to_string(dir.join("my.ini")).ok().and_then(|t| parse_datadir(&t, &dir));
-    let data = from_ini.or_else(|| Some(dir.join("data"))).filter(|d| d.is_dir());
+    let from_ini = fs::read_to_string(dir.join("my.ini"))
+        .ok()
+        .and_then(|t| parse_datadir(&t, &dir))
+        .filter(|d| d.is_dir());
+    let data = from_ini.or_else(|| Some(dir.join("data")).filter(|d| d.is_dir()));
     (Some(dir.join("bin")), data)
 }
 
-/// Laragon: bin\mysql\*\bin (newest) and data\mysql-* (newest), falling back to the data folder beside the binaries.
+/// Laragon: newest of bin\mysql\*\bin or bin\mariadb\*\bin, and matching data\mysql* / data\mariadb* (newest),
+/// falling back to my.ini or the data folder beside the binaries.
 fn laragon_mysql(root: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    let best = subdirs(&root.join(r"bin\mysql"))
-        .into_iter()
-        .filter(|d| has_server_tools(&d.join("bin")))
-        .max_by_key(|d| ver_key(&file_name(d)));
-    let Some(dir) = best else { return (None, None) };
-    let data = subdirs(&root.join("data"))
-        .into_iter()
-        .filter(|d| file_name(d).to_lowercase().starts_with("mysql"))
-        .max_by_key(|d| ver_key(&file_name(d)))
+    let mut best: Option<((Vec<u64>, String), &'static str, PathBuf)> = None;
+    for (family, prefix) in [(r"bin\mysql", "mysql"), (r"bin\mariadb", "mariadb")] {
+        for dir in subdirs(&root.join(family)) {
+            if has_server_tools(&dir.join("bin")) {
+                let name = file_name(&dir);
+                let key = (ver_key(&name), name.to_lowercase());
+                if best.as_ref().is_none_or(|(k, _, _)| key > *k) {
+                    best = Some((key, prefix, dir));
+                }
+            }
+        }
+    }
+    let Some((_, prefix, dir)) = best else { return (None, None) };
+    let other_prefix = if prefix == "mysql" { "mariadb" } else { "mysql" };
+    let pick_data = |want: &str| {
+        subdirs(&root.join("data"))
+            .into_iter()
+            .filter(|d| file_name(d).to_lowercase().starts_with(want))
+            .max_by_key(|d| {
+                let n = file_name(d);
+                (ver_key(&n), n.to_lowercase())
+            })
+    };
+    let data = pick_data(prefix)
+        .or_else(|| pick_data(other_prefix))
+        .or_else(|| {
+            fs::read_to_string(dir.join("my.ini"))
+                .ok()
+                .and_then(|t| parse_datadir(&t, &dir))
+                .filter(|d| d.is_dir())
+        })
         .or_else(|| Some(dir.join("data")).filter(|d| d.is_dir()));
     (Some(dir.join("bin")), data)
 }
@@ -179,7 +215,7 @@ fn list_sites(kind: Kind, www: &Path) -> Vec<String> {
     v
 }
 
-fn keep_site(name: &str, own: &[&str]) -> bool {
+pub(crate) fn keep_site(name: &str, own: &[&str]) -> bool {
     !name.starts_with('.') && !own.iter().any(|o| o.eq_ignore_ascii_case(name))
 }
 
@@ -203,7 +239,7 @@ fn pick(bin: &Path, names: &[&str]) -> Option<PathBuf> {
 }
 
 /// "mysql-8.0.30-winx64" to [8, 0, 30, 64]: compares versions by number, so 10 beats 9.
-fn ver_key(name: &str) -> Vec<u64> {
+pub(crate) fn ver_key(name: &str) -> Vec<u64> {
     let mut out = Vec::new();
     let mut cur: Option<u64> = None;
     for c in name.chars() {
@@ -217,8 +253,22 @@ fn ver_key(name: &str) -> Vec<u64> {
     out
 }
 
-/// `datadir` of the [mysqld] section of a my.ini (last one wins; relative paths are from `base`).
-fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
+/// `datadir` of the server section (`[mysqld]`, `[mariadb]`, `[wampmysqld64]`, etc.) of a my.ini
+/// (last one wins; relative paths are from `base`).
+pub(crate) fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
+    fn is_server_section(l: &str) -> bool {
+        let Some(rest) = l.strip_prefix('[') else { return false };
+        let Some((name, trailing)) = rest.split_once(']') else { return false };
+        let trailing = trailing.trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') && !trailing.starts_with(';') {
+            return false;
+        }
+        matches!(
+            name.trim().to_ascii_lowercase().as_str(),
+            "mysqld" | "mariadb" | "wampmysqld" | "wampmysqld64" | "wampmariadb" | "wampmariadb64"
+        )
+    }
+
     fn strip_value(raw: &str) -> &str {
         let mut quote = None;
         let mut started = false;
@@ -254,10 +304,10 @@ fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
 
     let mut in_mysqld = false;
     let mut found = None;
-    for line in ini.lines() {
+    for line in ini.trim_start_matches('\u{feff}').lines() {
         let l = line.trim();
         if l.starts_with('[') {
-            in_mysqld = l.trim_end().eq_ignore_ascii_case("[mysqld]");
+            in_mysqld = is_server_section(l);
         } else if in_mysqld && !l.starts_with('#') && !l.starts_with(';') {
             if let Some((k, v)) = l.split_once('=') {
                 if k.trim().eq_ignore_ascii_case("datadir") {
@@ -274,10 +324,17 @@ fn parse_datadir(ini: &str, base: &Path) -> Option<PathBuf> {
 }
 
 /// Comparable form of a path: no `\\?\`, one kind of slash, lowercase, no trailing slash (Windows paths ignore case).
-fn norm(p: &Path) -> String {
+pub(crate) fn norm(p: &Path) -> String {
     let real = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = real.to_string_lossy().replace('/', "\\").to_lowercase();
-    s.trim_start_matches(r"\\?\").trim_end_matches('\\').to_string()
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    };
+    s.trim_end_matches('\\').to_string()
 }
 
 // ---------------------------------------------------------------- sites
@@ -292,14 +349,18 @@ pub fn copy_sites(
     only: &[String],
     progress: &dyn Fn(&str),
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    if norm(dest_www) == norm(&f.www) {
+    let (dest_n, src_n) = (norm(dest_www), norm(&f.www));
+    if dest_n == src_n {
         return Err("the sites folder is the old install's own folder".into());
+    }
+    if dest_n.starts_with(&format!("{src_n}\\")) {
+        return Err("the sites folder is inside the old install's own folder".into());
     }
     fs::create_dir_all(dest_www).map_err(|e| format!("cannot create {}: {e}", dest_www.display()))?;
     let (mut copied, mut skipped) = (Vec::new(), Vec::new());
     for name in f.sites.iter().filter(|n| only.is_empty() || only.contains(n)) {
         let dest = dest_www.join(name);
-        if dest.exists() {
+        if dest.exists() || dest.symlink_metadata().is_ok() {
             progress(&format!("{name}: already in Ninho, skipped"));
             skipped.push(name.clone());
             continue;
@@ -309,7 +370,7 @@ pub fn copy_sites(
             Ok(()) => copied.push(name.clone()),
             Err(e) => {
                 // The folder is ours (it did not exist a moment ago), so cleaning the half copy is safe.
-                let _ = fs::remove_dir_all(&dest);
+                remove_dir_force(&dest);
                 progress(&format!("{name}: failed ({e})"));
                 skipped.push(name.clone());
             }
@@ -319,6 +380,9 @@ pub fn copy_sites(
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    if !src.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("source folder missing: {}", src.display())));
+    }
     fs::create_dir_all(dst)?;
     for e in fs::read_dir(src)? {
         let e = e?;
@@ -332,6 +396,31 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
         // Links and junctions are left out: following them could loop or pull in folders outside the site.
     }
     Ok(())
+}
+
+/// Remove a freshly created partial copy, clearing read-only attributes first if needed (e.g. `.git/objects` on Windows).
+fn remove_dir_force(dir: &Path) {
+    if fs::remove_dir_all(dir).is_ok() {
+        return;
+    }
+    fn clear_readonly(p: &Path) {
+        if let Ok(m) = fs::symlink_metadata(p) {
+            if m.permissions().readonly() {
+                let mut perms = m.permissions();
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(p, perms);
+            }
+            if m.file_type().is_dir()
+                && let Ok(rd) = fs::read_dir(p)
+            {
+                for e in rd.flatten() {
+                    clear_readonly(&e.path());
+                }
+            }
+        }
+    }
+    clear_readonly(dir);
+    let _ = fs::remove_dir_all(dir);
 }
 
 // ---------------------------------------------------------------- databases
@@ -402,17 +491,19 @@ fn dump_from(
     let file = dir.join(format!("import-{}-{}.sql", f.kind.slug(), stamp_utc()));
     let out_file = File::create(&file).map_err(|e| format!("cannot create {}: {e}", file.display()))?;
 
-    let mut c = Command::new(dump);
-    c.arg("--no-defaults").args(["-h", "127.0.0.1", "-u", "root", "--protocol=tcp"]);
-    c.arg(format!("--port={port}"));
-    c.args(["--single-transaction", "--routines", "--events", "--hex-blob", "--default-character-set=utf8mb4"]);
-    c.arg("--databases").args(&dbs);
-    if !pw.is_empty() {
-        c.env("MYSQL_PWD", pw);
-    }
-    hide_window(&mut c);
-    // Straight to disk; only stderr is kept.
-    let res = c.stdin(Stdio::null()).stdout(Stdio::from(out_file)).stderr(Stdio::piped()).output();
+    let res = {
+        let mut c = Command::new(dump);
+        c.arg("--no-defaults").args(["-h", "127.0.0.1", "-u", "root", "--protocol=tcp"]);
+        c.arg(format!("--port={port}"));
+        c.args(["--single-transaction", "--routines", "--events", "--hex-blob", "--default-character-set=utf8mb4"]);
+        c.arg("--databases").args(&dbs);
+        if !pw.is_empty() {
+            c.env("MYSQL_PWD", pw);
+        }
+        hide_window(&mut c);
+        // Straight to disk; only stderr is kept. Block drops Command (closing out_file) before remove_file on error.
+        c.stdin(Stdio::null()).stdout(Stdio::from(out_file)).stderr(Stdio::piped()).output()
+    };
     match res {
         Ok(o) if o.status.success() => Ok((file, dbs)),
         Ok(o) => {
@@ -484,7 +575,7 @@ fn is_denied(e: &str) -> bool {
     e.contains("Access denied") || e.contains("ERROR 1045")
 }
 
-fn wrap_denied(e: String) -> String {
+pub(crate) fn wrap_denied(e: String) -> String {
     if is_denied(&e) {
         "PASSWORD: the old server asked for the root password (empty or wrong one given)".into()
     } else {
@@ -512,7 +603,7 @@ fn stderr_of(out: &std::process::Output) -> String {
 }
 
 /// First free local port from `start` (checked by binding it, so a port held by someone else is skipped).
-fn free_port(start: u16) -> Option<u16> {
+pub(crate) fn free_port(start: u16) -> Option<u16> {
     (start..start.saturating_add(100)).find(|p| !port_open(*p) && TcpListener::bind(("127.0.0.1", *p)).is_ok())
 }
 
@@ -555,7 +646,13 @@ impl TempServer {
         c.arg(format!("--log-error={}", log.display()));
         c.arg(format!("--tmpdir={}", dir.display()));
         hide_window(&mut c);
-        let child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let child = match c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(ch) => ch,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(e.to_string());
+            }
+        };
         let mut me = TempServer { child, port, admin: pick(bin, &ADMIN_EXES), dir };
 
         // A big InnoDB recovery can take a while.
@@ -577,31 +674,33 @@ impl TempServer {
 
 impl Drop for TempServer {
     fn drop(&mut self) {
-        // Clean shutdown first (keeps InnoDB tidy), the kill is the last resort.
-        if let Some(a) = &self.admin {
-            let mut c = Command::new(a);
-            c.arg("--no-defaults").args(["-h", "127.0.0.1", "-u", "root", "--protocol=tcp"]);
-            c.arg(format!("--port={}", self.port)).arg("shutdown");
-            hide_window(&mut c);
-            let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        }
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
         if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            // Clean shutdown first (keeps InnoDB tidy), the kill is the last resort.
+            if let Some(a) = &self.admin {
+                let mut c = Command::new(a);
+                c.arg("--no-defaults").args(["-h", "127.0.0.1", "-u", "root", "--protocol=tcp"]);
+                c.arg(format!("--port={}", self.port)).arg("shutdown");
+                hide_window(&mut c);
+                let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            }
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
 /// Copy of a MySQL/MariaDB data folder without the old server's pid, error log and lock files.
-fn copy_data(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn copy_data(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for e in fs::read_dir(src)? {
         let e = e?;
@@ -618,7 +717,7 @@ fn copy_data(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Is a server holding this data folder? InnoDB keeps ibdata1 (and Aria its control file) locked while running.
-fn in_use(data: &Path) -> bool {
+pub(crate) fn in_use(data: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -652,7 +751,7 @@ fn stamp_utc() -> String {
     stamp_from_secs(secs)
 }
 
-fn stamp_from_secs(secs: i64) -> String {
+pub(crate) fn stamp_from_secs(secs: i64) -> String {
     // Hinnant's civil_from_days.
     let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
