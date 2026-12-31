@@ -44,13 +44,18 @@ jobs:
             echo
             echo "### winget (packaging/winget/Phmrmkv.Ninho.installer.yaml)"
             echo
+            echo "Keep \`ManifestVersion: 1.28.0\` (with matching \`\$schema\` headers) in all three manifests, update \`PackageVersion\` and \`ReleaseNotesUrl\`, and keep \`PrivacyUrl: https://github.com/phmrmkv/Ninho#privacy\` in \`Phmrmkv.Ninho.locale.en-US.yaml\`."
+            echo
             echo '```yaml'
             echo "PackageVersion: ${version}"
             echo "Installers:"
             echo "  - Architecture: x64"
+            echo "    InstallerUrl: https://github.com/phmrmkv/Ninho/releases/download/v${version}/Ninho-x64.exe"
             echo "    InstallerSha256: ${x64^^}"
             echo "  - Architecture: x86"
+            echo "    InstallerUrl: https://github.com/phmrmkv/Ninho/releases/download/v${version}/Ninho-x86.exe"
             echo "    InstallerSha256: ${x86^^}"
+            echo "ManifestVersion: 1.28.0"
             echo '```'
             echo
             echo "### Scoop (packaging/scoop/ninho.json)"

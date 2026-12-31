@@ -22,3 +22,6 @@ tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] 
 
 [profile.release]
 opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

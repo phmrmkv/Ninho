@@ -23,11 +23,11 @@ these ideas; no code or assets come from these tools.
 
 ## Next
 - Digital signature of `Ninho.exe`.
-- First release on winget (manifests of 0.6.2 sent to winget-pkgs, waiting for Microsoft's review). Scoop is live: `scoop bucket add ninho https://github.com/phmrmkv/scoop-ninho`.
+- First release on winget (manifests of 0.6.2 in PR #479913 awaiting Microsoft's review; `packaging/winget/` already prepared for `0.7.0` with schema `1.28.0` and `PrivacyUrl`). Scoop is live on `0.7.0`: `scoop bucket add ninho https://github.com/phmrmkv/scoop-ninho`.
 - Run a service from a Docker image when Docker is present.
 
 ### Linux and macOS
-**Preview since the `feat-linux-macos` work:** everything that differs per system sits behind `src/platform`
+**Preview since 0.7.0:** everything that differs per system sits behind `src/platform`
 (`windows.rs` keeps the Windows behavior unchanged, `unix.rs` does the same jobs on Linux and macOS), and CI builds
 and tests on Ubuntu and macOS. Working there now:
 - servers from the package manager (Apache, PHP, MySQL, MariaDB, PostgreSQL, Redis, Memcached), linked into

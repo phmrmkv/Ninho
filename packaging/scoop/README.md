@@ -9,8 +9,8 @@ build by itself.
 1. Create a GitHub repository named `scoop-ninho` (any name starting with `scoop-` is the convention), or use an
    existing bucket.
 2. Copy `ninho.json` to its `bucket/` folder (or the root of the repository).
-3. Fill the hashes of the release in `ninho.json`. They are in the release's `SHA256SUMS.txt`
-   (the "Packaging hashes" workflow also prints them). Replace both `REPLACE_WITH_SHA256`.
+3. Update `version`, the release URLs and both SHA-256 hashes (`64bit` and `32bit`) in `ninho.json` from the
+   release's `SHA256SUMS.txt` (the "Packaging hashes" workflow also prints them).
 4. Users install it with:
 
    ```powershell

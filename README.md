@@ -25,7 +25,7 @@ If you develop PHP, WordPress, Laravel or Node.js on Windows you need a local we
 XAMPP and WampServer are classic but heavy and slow to update; Laragon is great but closed. Ninho is a **free, open
 source (MIT or GPL-3.0, your choice), portable** local development environment written in Rust:
 
-- **One file, no installer.** `Ninho.exe` (~19 MB) keeps its settings in `ninho.json` beside it. Copy the folder to a
+- **One file, no installer.** `Ninho.exe` (~9 MB) keeps its settings in `ninho.json` beside it. Copy the folder to a
   USB stick or another PC and it works.
 - **Always the newest stable versions.** The *Download and update* window reads the official sites (windows.php.net,
   dev.mysql.com, nodejs.org, GitHub) and installs PHP, MySQL, Node.js, Mailpit and Redis side by side with the
@@ -87,7 +87,7 @@ source (MIT or GPL-3.0, your choice), portable** local development environment w
 3. Open it, click **Download and update** and download PHP, MySQL and anything else you need.
 4. Click **Start All**. Your sites live in `www`; `www\blog` answers at `http://blog.test`.
 
-Prefer a package manager? These work after the first release is published:
+Prefer a package manager? Scoop is live today; winget works as soon as the initial submission (#479913) is merged:
 
 ```powershell
 winget install Phmrmkv.Ninho
@@ -268,7 +268,7 @@ clique, direto dos sites oficiais. Não tem instalador: é só abrir o `Ninho.ex
 - **Senha do root:** *Config > Trocar senha do root…* troca a senha do MySQL / MariaDB e, se você quiser, o Ninho a lembra criptografada pelo Windows (DPAPI, só para o seu usuário).
 - **18 idiomas**, seguindo o idioma do Windows na primeira vez.
 
-Instalar por gerenciador de pacotes (funciona depois da primeira release):
+Instalar por gerenciador de pacotes (Scoop já funciona; winget fica disponível assim que o PR inicial #479913 for aprovado):
 
 ```powershell
 winget install Phmrmkv.Ninho
