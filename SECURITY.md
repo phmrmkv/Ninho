@@ -20,7 +20,25 @@ Please include:
 - Ninho itself: the app, its command line and MCP server, how it writes configuration, the hosts file and
   certificates, how it downloads and verifies files, and its release files.
 - The local certificate authority and `.test` HTTPS handling.
-- The release pipeline and the hashes published in `SHA256SUMS.txt`.
+- The release pipeline, code signing workflow, digital signatures and the hashes published in `SHA256SUMS.txt`.
+
+## Release integrity and code signing
+
+- **Public CI builds only:** official release binaries (`Ninho-x64.exe`, `Ninho-x86.exe`, and Linux/macOS previews) are
+  built exclusively on GitHub-hosted runners from tagged commits via
+  [`.github/workflows/release.yml`](.github/workflows/release.yml). Release binaries are never built or signed on a
+  developer's personal machine.
+- **Code signing:** free code signing for Windows releases is provided by [SignPath.io](https://about.signpath.io),
+  with a certificate by [SignPath Foundation](https://signpath.org). Every signing request requires manual approval by
+  an authorized approver listed in the [Code signing policy](README.md#code-signing-policy).
+- **Access controls:** accounts with commit, review, release or signing-approval permissions use multi-factor
+  authentication (MFA) on both GitHub and SignPath. Contributions from external contributors require maintainer review
+  before merging.
+- **Verifying a download:** check the file's SHA-256 against `SHA256SUMS.txt` from the GitHub release (PowerShell:
+  `Get-FileHash .\Ninho-x64.exe -Algorithm SHA256`), and for signed Windows releases verify the Authenticode signature
+  (`Get-AuthenticodeSignature .\Ninho-x64.exe`). If a hash or signature does not match, do not run the file and report
+  it privately using the channel above.
+- **Privacy:** see the [Privacy section](README.md#privacy) in `README.md`.
 
 ## What is out of scope
 

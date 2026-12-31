@@ -13,12 +13,16 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-pc-windows-msvc
@@ -42,39 +46,75 @@ jobs:
       - name: Name the exe
         shell: pwsh
         run: Copy-Item target/${{ matrix.target }}/release/ninho.exe ${{ matrix.name }}
-      - uses: actions/upload-artifact@v4
-        id: upload
-        with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.name }}
       # Code signing by SignPath (free for open source, certificate by SignPath Foundation). It runs once the
       # repository has the SIGNPATH_ORGANIZATION_ID variable and the SIGNPATH_API_TOKEN secret; until then the
       # release keeps the unsigned exe. Every signing request needs a manual approval in SignPath.
+      - name: Upload unsigned exe for SignPath
+        id: upload-unsigned
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.name }}
+          path: ${{ matrix.name }}
+          retention-days: 1
       - name: Sign with SignPath
         id: sign
         if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ninho
           signing-policy-slug: release-signing
           artifact-configuration-slug: exe
-          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
-      - name: Use the signed exe
-        if: ${{ steps.sign.outcome == 'success' }}
+      - name: Use and verify signed exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && steps.sign.outcome == 'success' }}
         shell: pwsh
-        run: Copy-Item signed/${{ matrix.name }} ${{ matrix.name }} -Force
-      - uses: actions/upload-artifact@v4
-        if: ${{ steps.sign.outcome == 'success' }}
+        run: |
+          $exe = '${{ matrix.name }}'
+          $unsignedHash = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash
+          if (-not (Test-Path 'signed')) {
+            throw "Directory 'signed' was not created by SignPath."
+          }
+          $signedFiles = @(Get-ChildItem -Path 'signed' -Filter $exe -File -Recurse)
+          if ($signedFiles.Count -ne 1) {
+            throw "Expected exactly one signed file named $exe in 'signed', found $($signedFiles.Count)."
+          }
+          $signedPath = $signedFiles[0].FullName
+          $sig = Get-AuthenticodeSignature -FilePath $signedPath
+          if ($null -eq $sig.SignerCertificate -or $sig.Status -ne 'Valid') {
+            throw "Authenticode signature check failed for $signedPath. Status: $($sig.Status) ($($sig.StatusMessage))."
+          }
+          $signedHash = (Get-FileHash -Algorithm SHA256 -Path $signedPath).Hash
+          if ($signedHash -eq $unsignedHash) {
+            throw "Signed file hash matches unsigned file hash; refusing to continue."
+          }
+          Write-Host "Verified Authenticode signature for $exe"
+          Write-Host "  Signer: $($sig.SignerCertificate.Subject)"
+          Write-Host "  Thumbprint: $($sig.SignerCertificate.Thumbprint)"
+          if ($null -ne $sig.TimeStamperCertificate) {
+            Write-Host "  Timestamp: $($sig.TimeStamperCertificate.Subject)"
+          }
+          Write-Host "  Unsigned SHA-256: $unsignedHash"
+          Write-Host "  Signed   SHA-256: $signedHash"
+          Copy-Item -Path $signedPath -Destination $exe -Force
+          $finalHash = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash
+          if ($finalHash -ne $signedHash) {
+            throw "Copied file hash ($finalHash) does not match signed file hash ($signedHash)."
+          }
+      - name: Upload release exe
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: release-${{ matrix.name }}
           path: ${{ matrix.name }}
-          overwrite: true
 
   build-unix:
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -107,20 +147,33 @@ jobs:
         run: |
           cp target/${{ matrix.target }}/release/ninho ${{ matrix.name }}
           chmod +x ${{ matrix.name }}
-      - uses: actions/upload-artifact@v4
+      - name: Upload release binary
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: release-${{ matrix.name }}
           path: ${{ matrix.name }}
 
   release:
     needs: [build, build-unix]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           merge-multiple: true
       - name: SHA-256 of each file
-        run: sha256sum Ninho-* > SHA256SUMS.txt
+        run: |
+          sha256sum \
+            Ninho-x64.exe \
+            Ninho-x86.exe \
+            Ninho-linux-x64 \
+            Ninho-macos-arm64 \
+            Ninho-macos-x64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
